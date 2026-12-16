@@ -14,7 +14,7 @@ setup(
     description="Noto font tools",
     license="Apache",
     long_description=readme,
-    python_requires=">=3.7",
+    python_requires=">=3.10",
     author="Noto Authors",
     author_email="noto-font@googlegroups.com",
     url="https://github.com/googlefonts/nototools",
