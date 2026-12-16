@@ -19,6 +19,7 @@
 import argparse
 import collections
 from os import path
+import re
 import struct
 import subprocess
 
@@ -33,6 +34,7 @@ TableEntry = collections.namedtuple("TableEntry", "tag,offset,length")
 
 _EXTRACT_TOOL_PATH = "[afdko]/FDK/Tools/linux/otc2otf"
 _BUILD_TOOL_PATH = "[afdko]/FDK/Tools/linux/otf2otc"
+_SAFE_PS_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
 class TTCFile(object):
@@ -155,13 +157,44 @@ def ttc_filenames(ttc):
     return names
 
 
+def _validate_ps_name(ps_name):
+    if not _SAFE_PS_NAME_RE.fullmatch(ps_name) or ".." in ps_name:
+        raise ValueError("unsafe PostScript name for filename: %r" % (ps_name,))
+    return ps_name
+
+
+def _safe_output_path(output_dir, filename):
+    """Join filename onto output_dir and ensure it stays inside output_dir."""
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or path.sep in filename
+        or (path.altsep and path.altsep in filename)
+        or path.basename(filename) != filename
+        or filename in (".", "..")
+    ):
+        raise ValueError("unsafe output filename: %r" % (filename,))
+    real_output_dir = path.realpath(output_dir)
+    out_path = path.realpath(path.join(real_output_dir, filename))
+    try:
+        common = path.commonpath([real_output_dir, out_path])
+    except ValueError:
+        common = None
+    if common != real_output_dir or out_path == real_output_dir:
+        raise ValueError(
+            "output path %r escapes output directory %r" % (out_path, real_output_dir)
+        )
+    return out_path
+
+
 def ttfont_filename(font):
     name_table = font.get("name")
     if name_table:
         ps_name = name_table.getDebugName(6)
         if ps_name:
-            file_name = ps_name
-            if "-" not in ps_name:
+            file_name = _validate_ps_name(ps_name)
+            if "-" not in file_name:
                 file_name += "-Regular"
             font_fmt = ttfont_format_as_extension(font)
             file_name += "." + font_fmt
@@ -223,10 +256,16 @@ def ttcfile_extract(input_ttc_path, output_dir):
     input_ttc_path = tool_utils.resolve_path(input_ttc_path)
     output_dir = tool_utils.ensure_dir_exists(output_dir)
     ttc = TTCollection(input_ttc_path)
-    filenames = []
-    for font in ttc:
+    font_outputs = []
+    for index, font in enumerate(ttc):
         filename = ttfont_filename(font)
-        font.save(path.join(output_dir, filename))
+        if not filename:
+            filename = "font%d.%s" % (index, ttfont_format_as_extension(font))
+        out_path = _safe_output_path(output_dir, filename)
+        font_outputs.append((font, filename, out_path))
+    filenames = []
+    for font, filename, out_path in font_outputs:
+        font.save(out_path)
         filenames.append(filename)
     return filenames
 
@@ -237,10 +276,11 @@ def ttcfile_extract_and_write_namesfile(
     """Call ttcfile_extract and in addition write a file to output dir containing
     the names of the extracted files.  The name of the names file will default to
     one based on the basename of the input path. It is written to output_dir."""
-    names = ttcfile_extract(input_ttc_path, output_dir)
     if not namesfile_name:
         namesfile_name = ttc_namesfile_name(input_ttc_path)
-    tool_utils.write_lines(names, path.join(output_dir, namesfile_name))
+    namesfile_path = _safe_output_path(output_dir, namesfile_name)
+    names = ttcfile_extract(input_ttc_path, output_dir)
+    tool_utils.write_lines(names, namesfile_path)
 
 
 def main():
